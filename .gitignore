@@ -1,0 +1,14 @@
+# Secrets & environment variables
+.env
+
+# Recorded media & logs (keep folders via .gitkeep)
+images/*
+!images/.gitkeep
+videos/*
+!videos/.gitkeep
+*.log
+
+# Python & OS caches
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Raspberry Pi AI Camera</title>
+    <style>
+        body { font-family: Arial, sans-serif; background: #121212; color: #f0f0f0; margin: 20px; text-align: center; }
+        .container { max-width: 660px; margin: 0 auto; }
+        .telemetry-bar {
+            display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+            background: #1e1e1e; padding: 12px; border-radius: 8px; margin-bottom: 14px;
+            border: 1px solid #2e2e2e;
+        }
+        .metric-label { font-size: 11px; color: #999; text-transform: uppercase; }
+        .metric-val { font-size: 16px; font-weight: bold; color: #4caf50; margin-top: 3px; }
+        .warn { color: #ff9800; }
+        .danger { color: #f44336; }
+        img { width: 100%; border: 2px solid #333; border-radius: 8px; }
+        .controls {
+            display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;
+            margin: 14px 0;
+        }
+        button {
+            padding: 10px 16px; border: none; border-radius: 6px; font-weight: bold;
+            cursor: pointer; font-size: 14px; transition: opacity 0.2s;
+        }
+        button:hover { opacity: 0.85; }
+        .btn-test { background: #1e88e5; color: #fff; }
+        .btn-toggle-on { background: #2e7d32; color: #fff; }
+        .btn-toggle-off { background: #555; color: #ddd; }
+        #log-box { text-align: left; background: #1e1e1e; padding: 15px; border-radius: 8px; border: 1px solid #2e2e2e; }
+        .entry { padding: 8px 0; border-bottom: 1px solid #333; font-size: 14px; }
+        .time { color: #888; margin-right: 8px; }
+        .objects { color: #4caf50; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>Live AI Camera & Pi Telemetry</h2>
+
+        <!-- Live Pi Telemetry -->
+        <div class="telemetry-bar">
+            <div>
+                <div class="metric-label">CPU Temp</div>
+                <div class="metric-val" id="t-temp">-- °C</div>
+            </div>
+            <div>
+                <div class="metric-label">Free Disk</div>
+                <div class="metric-val" id="t-disk">-- GB</div>
+            </div>
+            <div>
+                <div class="metric-label">RAM Used</div>
+                <div class="metric-val" id="t-ram">-- %</div>
+            </div>
+            <div>
+                <div class="metric-label">Stream FPS</div>
+                <div class="metric-val" id="t-fps">--</div>
+            </div>
+        </div>
+
+        <img src="{{ url_for('video_feed') }}" alt="Live Stream">
+
+        <!-- Browser Audio Controls (Default ON) -->
+        <div class="controls">
+            <button id="btn-voice-toggle" class="btn-toggle-on" onclick="toggleBrowserVoice()">
+                Browser Voice Alerts: ON
+            </button>
+            <button class="btn-test" onclick="speakInBrowser('Browser voice alerts active')">
+                Test Browser Voice
+            </button>
+        </div>
+
+        <!-- Detection Log -->
+        <div id="log-box">
+            <h3 style="margin-top:0;">Recent Detections (Latest 20 Kept)</h3>
+            <div id="detections-list">Waiting for motion...</div>
+        </div>
+        <div id="video-box" style="max-width:660px; margin:20px auto; text-align:left; background:#1e1e1e; padding:15px; border-radius:8px; border:1px solid #2e2e2e;">
+	    <h3 style="margin-top:0;">Saved Video Clips (Latest 20 Kept)</h3>
+                 <video id="clip-player" controls style="width:100%; border-radius:6px; display:none; margin-bottom:10px;"></video>
+        <div id="videos-list">Loading videos...</div>
+        </div>
+
+    </div>
+
+    <script>
+        let browserVoiceEnabled = true;
+        let audioUnlocked = false;
+        let lastSpokenId = null;
+        let lastSpokenTime = 0;
+
+        // Unlock browser speech engine on the first click/tap anywhere on the page
+        function unlockAudio() {
+            if (audioUnlocked || !('speechSynthesis' in window)) return;
+            const silentUtterance = new SpeechSynthesisUtterance('');
+            window.speechSynthesis.speak(silentUtterance);
+            audioUnlocked = true;
+        }
+        document.addEventListener('click', unlockAudio, { once: true });
+        document.addEventListener('touchstart', unlockAudio, { once: true });
+
+        function speakInBrowser(text) {
+            if (!('speechSynthesis' in window)) return;
+            window.speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.rate = 1.05;
+            window.speechSynthesis.speak(utterance);
+        }
+
+        function toggleBrowserVoice() {
+            browserVoiceEnabled = !browserVoiceEnabled;
+            const btn = document.getElementById('btn-voice-toggle');
+            if (browserVoiceEnabled) {
+                btn.textContent = 'Browser Voice Alerts: ON';
+                btn.className = 'btn-toggle-on';
+                speakInBrowser('Voice alerts enabled');
+            } else {
+                btn.textContent = 'Browser Voice Alerts: OFF';
+                btn.className = 'btn-toggle-off';
+                window.speechSynthesis.cancel();
+            }
+        }
+
+        async function fetchTelemetry() {
+            try {
+                const res = await fetch('/telemetry');
+                const d = await res.json();
+
+                const tempEl = document.getElementById('t-temp');
+                tempEl.textContent = `${d.cpu_temp} °C`;
+                tempEl.className = 'metric-val ' + (d.cpu_temp > 75 ? 'danger' : d.cpu_temp > 65 ? 'warn' : '');
+
+                const diskEl = document.getElementById('t-disk');
+                diskEl.textContent = `${d.free_gb} GB`;
+                diskEl.className = 'metric-val ' + (d.free_gb < 1.0 ? 'danger' : d.free_gb < 2.5 ? 'warn' : '');
+
+                document.getElementById('t-ram').textContent = `${d.mem_pct}%`;
+                document.getElementById('t-fps').textContent = `${d.fps} FPS`;
+            } catch (err) {
+                console.error('Telemetry error:', err);
+            }
+        }
+
+        async function fetchDetections() {
+            try {
+                const res = await fetch('/detections');
+                const data = await res.json();
+                const container = document.getElementById('detections-list');
+
+                if (data.length === 0) {
+                    container.innerHTML = 'No target objects detected yet.';
+                    return;
+                }
+
+                const latest = data[0];
+                if (lastSpokenId === null) {
+                    lastSpokenId = latest.id;
+                } else if (latest.id > lastSpokenId) {
+                    lastSpokenId = latest.id;
+                    const now = Date.now();
+                    if (browserVoiceEnabled && (now - lastSpokenTime > 5000)) {
+                        lastSpokenTime = now;
+                        speakInBrowser(latest.spoken || 'Object detected');
+                    }
+                }
+
+                container.innerHTML = data.map(item => `
+                    <div class="entry">
+                        <span class="time">[${item.time}]</span>
+                        <span class="objects">${item.objects}</span>
+                        <span style="color:#aaa;"> (Motion: ${item.motion_level})</span>
+                        <a href="/media/${item.image}" target="_blank" style="color:#4fc3f7; margin-left:10px;">View Snapshot</a>
+                    </div>
+                `).join('');
+            } catch (err) {
+                console.error('Detections error:', err);
+            }
+        }
+	async function fetchVideos() {
+    try {
+        const res = await fetch('/recordings');
+        const files = await res.json();
+        const container = document.getElementById('videos-list');
+
+        if (files.length === 0) {
+            container.innerHTML = 'No recorded clips yet.';
+            return;
+        }
+
+        container.innerHTML = files.map(file => `
+            <div class="entry" style="display:flex; justify-content:space-between; align-items:center;">
+                <span>${file}</span>
+                <div>
+                    <a href="#" onclick="playClip('/media/videos/${file}'); return false;" style="color:#4caf50; margin-right:12px;">Play</a>
+                    <a href="/media/videos/${file}" download style="color:#4fc3f7;">Download</a>
+                </div>
+            </div>
+        `).join('');
+    } catch (err) {
+        console.error('Videos error:', err);
+    }
+}
+
+          function playClip(url) {
+              const player = document.getElementById('clip-player');
+              player.src = url;
+              player.style.display = 'block';
+              player.play();
+            }
+
+        setInterval(fetchVideos, 5000);
+        fetchVideos();
+
+        setInterval(fetchTelemetry, 2000);
+        setInterval(fetchDetections, 1500);
+        fetchTelemetry();
+        fetchDetections();
+    </script>
+</body>
+</html>

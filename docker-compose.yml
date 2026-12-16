@@ -1,0 +1,30 @@
+services:
+  camera-app:
+    build: .
+    container_name: pi-camera-ai
+    restart: unless-stopped
+    env_file:
+      - .env
+    devices:
+      - "/dev/video0:/dev/video0"
+    volumes:
+      - ./images:/app/images
+      - ./videos:/app/videos
+      - ./detections.log:/app/detections.log
+      - /sys/class/thermal:/sys/class/thermal:ro
+    ports:
+      - "5000:5000"
+
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: pi-camera-ngrok
+    restart: unless-stopped
+    env_file:
+      - .env
+    command:
+      - "http"
+      - "camera-app:5000"
+    ports:
+      - "4040:4040"
+    depends_on:
+      - camera-app
